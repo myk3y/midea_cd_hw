@@ -6,6 +6,6 @@
   "dependencies": [],
   "documentation": "https://www.home-assistant.io/integrations/water_heater",
   "iot_class": "local_push",
-  "requirements": ["cryptography"],
+  "requirements": ["cryptography", "pycryptodome"],
   "version": "0.1.0"
 }

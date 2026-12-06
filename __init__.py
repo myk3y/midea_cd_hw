@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -16,7 +17,15 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.WATER_HEATER, Platform.SENSOR]
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+@dataclass(slots=True)
+class MideaCdRuntimeData:
+    coordinator: MideaCdCoordinator
+
+
+type MideaCdConfigEntry = ConfigEntry[MideaCdRuntimeData]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: MideaCdConfigEntry) -> bool:
     coordinator = MideaCdCoordinator(hass, entry)
 
     try:
@@ -29,6 +38,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.client.close()
         raise ConfigEntryNotReady(str(err)) from err
 
+    entry.runtime_data = MideaCdRuntimeData(coordinator=coordinator)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
@@ -36,15 +46,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: MideaCdConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     coordinator: MideaCdCoordinator | None = hass.data.get(DOMAIN, {}).pop(
         entry.entry_id, None
     )
+    if coordinator is None and entry.runtime_data is not None:
+        coordinator = entry.runtime_data.coordinator
     if coordinator is not None:
         await coordinator.client.close()
     return unload_ok
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def _async_update_listener(hass: HomeAssistant, entry: MideaCdConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)

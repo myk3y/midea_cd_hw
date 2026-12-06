@@ -4,7 +4,8 @@ import asyncio
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from hashlib import sha256
+from datetime import UTC, datetime
+from hashlib import md5, sha256
 import logging
 import struct
 from typing import Any
@@ -29,6 +30,16 @@ MSGTYPE_ENCRYPTED_REQUEST = 0x6
 TCP_KEY_RESPONSE_LENGTH = 64
 V2_HEADER_LEN = 40
 V2_TRAILER_LEN = 16
+
+V2_SALT = bytes.fromhex(
+    format(
+        233912452794221312800602098970898185176935770387238278451789080441632479840061417076563,
+        "x",
+    )
+)
+V2_FIXED_AES_KEY = bytes.fromhex(
+    format(141661095494369103254425781617665632877, "x")
+)
 
 ZERO_IV = b"\x00" * 16
 
@@ -171,6 +182,14 @@ class V3SecurityCodec:
         self._response_count = 0
         self._buffer.clear()
 
+    @staticmethod
+    def _packet_time() -> bytearray:
+        t = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S%f")[:16]
+        b = bytearray()
+        for i in range(0, len(t), 2):
+            b.insert(0, int(t[i : i + 2]))
+        return b
+
     def build_handshake_request(self) -> bytes:
         """Encode full token bytes into an 0x8370 handshake request packet."""
         return self.encode_8370(self._token, MSGTYPE_HANDSHAKE_REQUEST)
@@ -206,28 +225,29 @@ class V3SecurityCodec:
         return self._tcp_key
 
     def aes_encrypt(self, data: bytes) -> bytes:
-        """Encrypt appliance command bytes with AES-128-CBC / PKCS7 using device key."""
-        aes_key = self._key[:16]
-        return AES.new(aes_key, AES.MODE_CBC, iv=ZERO_IV).encrypt(pad(data, 16))
+        """Encrypt appliance command bytes with AES-128-ECB / PKCS7 (PacketBuilder layout)."""
+        return AES.new(V2_FIXED_AES_KEY, AES.MODE_ECB).encrypt(pad(data, 16))
 
     def aes_decrypt(self, data: bytes) -> bytes:
-        """Decrypt appliance response bytes with AES-128-CBC and strip PKCS7 padding."""
-        aes_key = self._key[:16]
-        decrypted = AES.new(aes_key, AES.MODE_CBC, iv=ZERO_IV).decrypt(data)
+        """Decrypt V2 inner payload using AES-128-ECB with V2_FIXED_AES_KEY."""
+        if len(data) == 0 or len(data) % 16 != 0:
+            return data
+        decrypted = AES.new(V2_FIXED_AES_KEY, AES.MODE_ECB).decrypt(data)
         try:
             return unpad(decrypted, 16)
         except ValueError:
             return decrypted
 
     def encode32_data(self, data: bytes | bytearray) -> bytes:
-        """Compute 16-byte SHA-256 trailer digest for V2 appliance packets."""
-        return sha256(bytes(data) + self._key).digest()[:16]
+        """Compute 16-byte MD5 trailer digest for V2 appliance packets."""
+        return md5(bytes(data) + V2_SALT).digest()
 
     def build_v2_command_packet(self, device_id: int, command: bytes) -> bytes:
-        """Build a 40-byte-header 5a5a packet with encrypted command and 16B trailer."""
+        """Build a 40-byte-header 5a5a packet with encrypted command and 16B MD5 trailer."""
         packet = bytearray(40)
         packet[0:4] = b"\x5a\x5a\x01\x11"
         packet[6:8] = b"\x20\x00"
+        packet[12:20] = self._packet_time()
         packet[20:28] = int(device_id).to_bytes(8, "little")
         packet.extend(self.aes_encrypt(command))
         packet[4:6] = (len(packet) + V2_TRAILER_LEN).to_bytes(2, "little")
@@ -246,13 +266,18 @@ class V3SecurityCodec:
                 pos += 1
                 continue
             pkt_len = int.from_bytes(buf[pos + 4 : pos + 6], "little")
-            total = pkt_len if pkt_len >= V2_HEADER_LEN + V2_TRAILER_LEN and pos + pkt_len <= n else n - pos
-            enc_body = buf[pos + V2_HEADER_LEN : pos + total - V2_TRAILER_LEN] if total > V2_HEADER_LEN + V2_TRAILER_LEN else b""
+            total = (
+                pkt_len
+                if pkt_len >= V2_HEADER_LEN + V2_TRAILER_LEN and pos + pkt_len <= n
+                else n - pos
+            )
+            enc_body = (
+                buf[pos + V2_HEADER_LEN : pos + total - V2_TRAILER_LEN]
+                if total > V2_HEADER_LEN + V2_TRAILER_LEN
+                else b""
+            )
             if enc_body:
-                if len(enc_body) % 16 == 0:
-                    results.append(self.aes_decrypt(enc_body))
-                else:
-                    results.append(enc_body)
+                results.append(self.aes_decrypt(enc_body))
             pos += total
 
         if not results and buf:

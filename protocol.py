@@ -102,8 +102,8 @@ def parse_cd_state(body: bytes | bytearray) -> dict[str, Any]:
     fahrenheit = bool(long_frame and _bit(body[35], 0x80))
 
     caps = at(CAPABILITY_FLAGS_INDEX)
-    cap = (lambda mask: None) if caps is None else (lambda mask: _bit(caps, mask))
-    sup = (lambda idx: None) if at(idx) is None else (lambda idx: at(idx) == 0x01)
+    cap = lambda mask: None if caps is None else _bit(caps, mask)
+    sup = lambda idx: None if at(idx) is None else (at(idx) == 0x01)
 
     return {
         "power": _bit(body[2], 0x01),

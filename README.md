@@ -59,3 +59,8 @@ Here is the reference mapping for `0xCD` body byte offsets (`body = frame[10:-1]
 | `body[35]` (when `len(body) > 35`) | `vacation` (`0x01`) and `fahrenheit` (`0x80`) | Only read on frames longer than `NEW_BODY_LENGTH` (`35`) |
 | `body[52]`..`body[66]` | Extended capability/support flags (`53..55`, `57..60`, `66`) | `CAPABILITY_FLAGS_INDEX = 66` (`0x01` boost, `0x02` silent, `0x08` electric) |
 
+### Temperature Conversion Formulas
+
+* **Old encoding (`"old"`, used by `RSJRAC02`):** $T_{\text{°C}} = \frac{\text{raw} - 30.0}{2.0}$ (unsigned byte `0..255`).
+* **Fahrenheit flag conversion (`_from_fahrenheit`):** $T_{\text{°C}} = \frac{\text{round}\left((\text{val} - 32.0) \times 5.0 \times \frac{10.0}{9.0}\right)}{10.0}$.
+* **Set-command target encoding (`build_set_cd_body`):** $\text{target\_raw} = \text{round}(T_{\text{target, °C}} \times 2.0 + 30.0)$ when `encoding == "old"`, otherwise `round(target_c)`.

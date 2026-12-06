@@ -1,6 +1,6 @@
 I wanted an Home Assistant integration to manage my Midea 300L Heat-Pump Hot Water cylinder, but the only ones I could find were from their AC division. I came across an integration that worked in Gladys, so I installed that and it was fabulous - https://github.com/guim31/gladys-midea
 
-But I really didn't want to put years of Home Assistant in the bin and the other HA integrations just dont work properly, so with my able assistant, Baldrick Gemini of Google, I set about making his case work in HA
+But I really didn't want to put years of Home Assistant in the bin and the other HA integrations just dont work properly, so with my able assistant, Baldrick Gemini of Google, I set about making his code work in HA
 
 
 

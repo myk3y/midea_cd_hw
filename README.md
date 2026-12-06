@@ -63,4 +63,4 @@ Here is the reference mapping for `0xCD` body byte offsets (`body = frame[10:-1]
 
 * **Old encoding (`"old"`, used by `RSJRAC02`):** $T_{\text{°C}} = \frac{\text{raw} - 30.0}{2.0}$ (unsigned byte `0..255`).
 * **Fahrenheit flag conversion (`_from_fahrenheit`):** $T_{\text{°C}} = \frac{\text{round}\left((\text{val} - 32.0) \times 5.0 \times \frac{10.0}{9.0}\right)}{10.0}$.
-* **Set-command target encoding (`build_set_cd_body`):** $\text{target\_raw} = \text{round}(T_{\text{target, °C}} \times 2.0 + 30.0)$ when `encoding == "old"`, otherwise `round(target_c)`.
+* **Set-command target encoding (`build_set_cd_body`):** $\text{raw}_{\text{target}} = \text{round}(T_{\text{target, °C}} \times 2.0 + 30.0)$ when `encoding == "old"`, otherwise `round(target_c)`.

@@ -27,6 +27,8 @@ MSGTYPE_HANDSHAKE_RESPONSE = 0x1
 MSGTYPE_ENCRYPTED_RESPONSE = 0x3
 MSGTYPE_ENCRYPTED_REQUEST = 0x6
 TCP_KEY_RESPONSE_LENGTH = 64
+V2_HEADER_LEN = 40
+V2_TRAILER_LEN = 16
 
 ZERO_IV = b"\x00" * 16
 
@@ -67,29 +69,17 @@ def encode_v2_packet(device_id: int, payload: bytes, msg_type: int = 0x03) -> by
 
 
 def extract_aa_frames(data: bytes | bytearray) -> list[bytes]:
-    """Extract valid 0xAA appliance frames from raw or 0x5a5a V2-wrapped payloads."""
+    """Extract valid 0xAA appliance frames from raw or 0xAA-containing payloads."""
     buf = bytes(data)
     frames: list[bytes] = []
     pos = 0
     n = len(buf)
 
     while pos < n:
-        # V2 packet: 5a5a (2B) + v2_body_len (<H, 2B) + 00,mtype (2B) + dev_id (6B) + payload + chk (1B)
-        # where v2_body_len == len(payload) + 6, so total packet size is v2_body_len + 7.
-        if pos + 7 <= n and buf[pos : pos + 2] == b"\x5a\x5a":
-            v2_body_len = struct.unpack_from("<H", buf, pos + 2)[0]
-            v2_total = v2_body_len + 7
-            if v2_body_len >= 7 and pos + v2_total <= n:
-                inner = buf[pos + 12 : pos + v2_total - 1]
-                frames.extend(extract_aa_frames(inner))
-                pos += v2_total
-                continue
-
         aa_idx = buf.find(b"\xaa", pos)
         if aa_idx == -1:
             break
 
-        # Standard 0xAA frame: [0]=0xAA, [1]=len(body)+10, [2..9]=header, [10:-1]=body, [-1]=checksum
         if aa_idx + 11 <= n:
             frame_len = buf[aa_idx + 1]
             if frame_len >= 10:
@@ -144,7 +134,7 @@ def build_c3_frame(
 
 
 class V3SecurityCodec:
-    """Implements Midea V3 (0x8370) framing, handshake, and AES-128-CBC session codec."""
+    """Implements Midea V3 (0x8370) framing, handshake, and AES session codec."""
 
     def __init__(self, token_hex: str | None, key_hex: str | None) -> None:
         token_clean = (token_hex or "").strip()
@@ -186,7 +176,7 @@ class V3SecurityCodec:
         return self.encode_8370(self._token, MSGTYPE_HANDSHAKE_REQUEST)
 
     def process_handshake_response(self, raw_packet: bytes) -> bytes:
-        """Decode handshake response and derive the 32-byte session TCP key."""
+        """Decode handshake response and derive the session TCP key."""
         messages, leftover = self.decode_8370(raw_packet)
         if leftover:
             _LOGGER.debug("Ignoring %d trailing bytes after handshake", len(leftover))
@@ -214,6 +204,60 @@ class V3SecurityCodec:
         self._request_count = 0
         self._response_count = 0
         return self._tcp_key
+
+    def aes_encrypt(self, data: bytes) -> bytes:
+        """Encrypt appliance command bytes with AES-128-CBC / PKCS7 using device key."""
+        aes_key = self._key[:16]
+        return AES.new(aes_key, AES.MODE_CBC, iv=ZERO_IV).encrypt(pad(data, 16))
+
+    def aes_decrypt(self, data: bytes) -> bytes:
+        """Decrypt appliance response bytes with AES-128-CBC and strip PKCS7 padding."""
+        aes_key = self._key[:16]
+        decrypted = AES.new(aes_key, AES.MODE_CBC, iv=ZERO_IV).decrypt(data)
+        try:
+            return unpad(decrypted, 16)
+        except ValueError:
+            return decrypted
+
+    def encode32_data(self, data: bytes | bytearray) -> bytes:
+        """Compute 16-byte SHA-256 trailer digest for V2 appliance packets."""
+        return sha256(bytes(data) + self._key).digest()[:16]
+
+    def build_v2_command_packet(self, device_id: int, command: bytes) -> bytes:
+        """Build a 40-byte-header 5a5a packet with encrypted command and 16B trailer."""
+        packet = bytearray(40)
+        packet[0:4] = b"\x5a\x5a\x01\x11"
+        packet[6:8] = b"\x20\x00"
+        packet[20:28] = int(device_id).to_bytes(8, "little")
+        packet.extend(self.aes_encrypt(command))
+        packet[4:6] = (len(packet) + V2_TRAILER_LEN).to_bytes(2, "little")
+        packet.extend(self.encode32_data(packet))
+        return bytes(packet)
+
+    def decode_v2_inner_payloads(self, decoded_v3_msg: bytes) -> list[bytes]:
+        """Extract decrypted inner payloads from a V3-decoded 5a5a... packet."""
+        results: list[bytes] = []
+        buf = bytes(decoded_v3_msg)
+        pos = 0
+        n = len(buf)
+
+        while pos + V2_HEADER_LEN <= n:
+            if buf[pos : pos + 2] != b"\x5a\x5a":
+                pos += 1
+                continue
+            pkt_len = int.from_bytes(buf[pos + 4 : pos + 6], "little")
+            total = pkt_len if pkt_len >= V2_HEADER_LEN + V2_TRAILER_LEN and pos + pkt_len <= n else n - pos
+            enc_body = buf[pos + V2_HEADER_LEN : pos + total - V2_TRAILER_LEN] if total > V2_HEADER_LEN + V2_TRAILER_LEN else b""
+            if enc_body:
+                if len(enc_body) % 16 == 0:
+                    results.append(self.aes_decrypt(enc_body))
+                else:
+                    results.append(enc_body)
+            pos += total
+
+        if not results and buf:
+            results.append(buf)
+        return results
 
     def encode_8370(self, data: bytes, msgtype: int) -> bytes:
         """Encode payload into an 0x8370 V3 packet."""
@@ -438,16 +482,15 @@ class MideaLanClient:
         self._read_task = asyncio.create_task(self._read_loop())
 
     async def send_payload(self, payload: bytes, msg_type: int = 0x03) -> None:
-        """Send a framed V2 appliance message (encrypted over V3 when version == 3)."""
+        """Send an appliance command frame (encrypted V2/V3 when version == 3)."""
         if self._closed or self._writer is None or self._writer.is_closing():
             raise LanError(f"Connection to {self.host} is not open")
 
-        v2_pkt = encode_v2_packet(self.device_id, payload, msg_type=msg_type)
-        wire_data = (
-            self._codec.encode_8370(v2_pkt, MSGTYPE_ENCRYPTED_REQUEST)
-            if (self.version == 3 and self._codec is not None)
-            else v2_pkt
-        )
+        if self.version == 3 and self._codec is not None:
+            v2_pkt = self._codec.build_v2_command_packet(self.device_id, payload)
+            wire_data = self._codec.encode_8370(v2_pkt, MSGTYPE_ENCRYPTED_REQUEST)
+        else:
+            wire_data = encode_v2_packet(self.device_id, payload, msg_type=msg_type)
 
         async with self._io_lock:
             if self._writer is None or self._writer.is_closing():
@@ -519,8 +562,9 @@ class MideaLanClient:
                 if self.version == 3 and self._codec is not None:
                     messages = self._codec.feed_and_decode(chunk)
                     for msg in messages:
-                        for aa_frame in extract_aa_frames(msg):
-                            self._emit_message(aa_frame)
+                        for inner in self._codec.decode_v2_inner_payloads(msg):
+                            for aa_frame in extract_aa_frames(inner):
+                                self._emit_message(aa_frame)
                 else:
                     for aa_frame in extract_aa_frames(chunk):
                         self._emit_message(aa_frame)

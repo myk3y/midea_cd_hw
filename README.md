@@ -1,2 +1,1 @@
-# midea_cd_hw
-# midea_cd_hw
+I wanted an integration to manage my Midea 300L Heat-Pump Hot Water cylinder, but the only ones I could find were from their AC division

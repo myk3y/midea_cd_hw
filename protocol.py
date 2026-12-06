@@ -143,7 +143,7 @@ def cd_format(model: str, state: dict[str, Any]) -> FormatState | None:
         return FormatState(encoding=None, forced=False)
 
     raw = state["raw"]
-    if max(raw["max"], raw["min"], raw["target"]) >= 100:
+    if model == "RSJRAC02" or max(raw["max"], raw["min"], raw["target"]) >= 100:
         return FormatState(encoding="old", forced=False)
     if raw["max"] == 0:
         return None
@@ -168,13 +168,19 @@ def to_celsius(state: dict[str, Any], fmt: FormatState) -> dict[str, float]:
     def convert(val: int, *, force_old: bool = False, force_f: bool = False) -> float:
         if is_f or force_f:
             return _from_fahrenheit(val)
-        return _from_old(val) if (is_old or force_old) else float(val)
+        if is_old or force_old:
+            return _from_old(float(val))
+        return float(val)
 
     raw = state["raw"]
     outdoor = (
-        float(_signed_byte(raw["outdoor"]))
-        if (not is_old and not is_f and not fmt.forced)
-        else convert(raw["outdoor"], force_f=fmt.forced)
+        _from_old(float(raw["outdoor"]))
+        if is_old
+        else (
+            float(_signed_byte(raw["outdoor"]))
+            if (not is_f and not fmt.forced)
+            else convert(raw["outdoor"], force_f=fmt.forced)
+        )
     )
 
     return {
